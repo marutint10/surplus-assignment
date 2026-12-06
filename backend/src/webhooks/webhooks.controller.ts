@@ -3,12 +3,23 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Get,
   Headers,
   HttpCode,
   HttpStatus,
+  Param,
   Post,
+  Query,
   RawBody,
 } from '@nestjs/common';
+import {
+  ListWebhooksQuery,
+  RetryWebhookBody,
+  type WebhookAcceptedResponse,
+  type WebhookDetailResponse,
+  type WebhookListResponse,
+} from './webhook-operations.dto';
+import { WebhookOperationsService } from './webhook-operations.service';
 import { WebhooksService } from './webhooks.service';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -19,9 +30,47 @@ function isNonblankString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+function validateEventId(eventId: unknown): string {
+  if (!isNonblankString(eventId)) {
+    throw new BadRequestException('eventId must be a nonblank string');
+  }
+  if (
+    eventId.includes('\u0000') ||
+    Buffer.from(eventId).toString() !== eventId
+  ) {
+    throw new BadRequestException('eventId cannot be stored in PostgreSQL');
+  }
+  return eventId;
+}
+
 @Controller('webhooks')
 export class WebhooksController {
-  constructor(private readonly webhooks: WebhooksService) {}
+  constructor(
+    private readonly webhooks: WebhooksService,
+    private readonly operations: WebhookOperationsService,
+  ) {}
+
+  @Get()
+  list(@Query() query: ListWebhooksQuery): Promise<WebhookListResponse> {
+    return this.operations.list(query);
+  }
+
+  @Get(':eventId')
+  detail(@Param('eventId') eventId: string): Promise<WebhookDetailResponse> {
+    return this.operations.detail(validateEventId(eventId));
+  }
+
+  @Post(':eventId/retry')
+  @HttpCode(HttpStatus.ACCEPTED)
+  retry(
+    @Param('eventId') eventId: string,
+    @Body() body: RetryWebhookBody,
+  ): Promise<WebhookAcceptedResponse> {
+    return this.operations.retry(
+      validateEventId(eventId),
+      body.expectedAttemptCount,
+    );
+  }
 
   @Post()
   @HttpCode(HttpStatus.ACCEPTED)
@@ -29,23 +78,13 @@ export class WebhooksController {
     @Body() body: unknown,
     @RawBody() rawBody: Buffer | undefined,
     @Headers('content-type') contentType: string | undefined,
-  ): Promise<{ eventId: string; accepted: true }> {
-    if (
-      !rawBody ||
-      !contentType ||
-      !isObject(body) ||
-      !isNonblankString(body.eventId)
-    ) {
+  ): Promise<WebhookAcceptedResponse> {
+    if (!rawBody || !contentType || !isObject(body)) {
       throw new BadRequestException('eventId must be a nonblank string');
     }
 
-    const { eventId, type, data } = body;
-    if (
-      eventId.includes('\u0000') ||
-      Buffer.from(eventId).toString() !== eventId
-    ) {
-      throw new BadRequestException('eventId cannot be stored in PostgreSQL');
-    }
+    const eventId = validateEventId(body.eventId);
+    const { type, data } = body;
 
     let json: string;
     try {

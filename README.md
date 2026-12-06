@@ -4,9 +4,9 @@ A TypeScript webhook processing service for the Surpluss Full Stack Software Eng
 
 ## Current status
 
-Phase 3 adds two active workers that claim and process stored events, retry ordinary failures, and recover abandoned attempts. The NestJS API serves `POST /webhooks` and `GET /health`. The one-shot migration service prepares PostgreSQL before the API and workers start.
+Phase 4 adds paginated event listing, event details, and conditional manual retry to the NestJS API. Two workers claim and process stored events, retry ordinary failures, and recover abandoned attempts. The one-shot migration service prepares PostgreSQL before the API and workers start.
 
-Operational APIs, manual retry, and the Next.js frontend are planned. See the [system design](./design.md) for their approved behavior.
+The Next.js frontend is planned. See the [system design](./design.md) for its approved behavior.
 
 ## Quick start
 
@@ -59,6 +59,20 @@ Send a JSON object with a nonblank string `eventId`, nonblank string `type`, and
 
 Every accepted response contains `{"eventId":"…","accepted":true}`. Valid submissions use `INSERT ... ON CONFLICT (event_id) DO NOTHING`. The unique event key makes concurrent submissions converge on one row. If remaining fields are invalid, the API performs a read by the exact ID. That read can return 400 while a concurrent valid first delivery is still uncommitted. Duplicates preserve the original payload, timestamps, status, and budget.
 
+### Operational APIs
+
+| Route | Request and response |
+| --- | --- |
+| `GET /webhooks` | Accepts `limit` (1–100, default 50), `offset` (0–2,147,483,647, default 0), and optional `status` (`pending`, `processing`, `retry_wait`, `completed`, or `failed`). Returns HTTP 200 with `{ events, limit, offset, hasMore }`, ordered by newest creation time and then newest internal ID. |
+| `GET /webhooks/:eventId` | Returns HTTP 200 with the event summary, original `payload`, ordinal-sorted `attempts`, and `processedOrder` or `null`, all from one database snapshot. Unknown event IDs return 404. |
+| `POST /webhooks/:eventId/retry` | Accepts `{ "expectedAttemptCount": 5 }` with a nonnegative integer up to 2,147,483,647. Returns HTTP 202 with `{ eventId, accepted: true }` when the event is failed and its lifetime count matches. Unknown IDs return 404. Ineligible status or stale count returns 409. |
+
+Event summaries expose `eventId`, `type`, `status`, `attemptCount`, `attemptsInCycle`, `maxAttempts`, `createdAt`, `updatedAt`, `nextAttemptAt`, `completedAt`, and `lastError`. Each attempt includes `attemptNumber`, `workerId`, `startedAt`, `finishedAt`, `result`, and `error`. A processed order includes `eventId`, `orderId`, and `processedAt`. Timestamps are ISO 8601 UTC. An unfinished attempt has a null finish time.
+
+URL-encode the exact event ID as a path segment. Invalid query parameters, IDs, or retry bodies return 400. PostgreSQL unavailability returns 503. List responses omit payloads, attempt history, and business records.
+
+Retry locks the event row and rechecks its current status and lifetime count before changing it. It sets the event to `pending`, makes it due immediately using database time, clears the last error, and resets `attemptsInCycle` to zero. The original payload, lifetime count, configured maximum, and attempt history are preserved. A concurrent retry with the same count can succeed only once. A delayed repeat still returns 409 if the new cycle has already failed with a higher lifetime count. On 409, reload the detail before deciding whether to retry again.
+
 ### Worker processing
 
 Each worker alternates between due and recovery scans in batches of up to 32 candidates. It advances past locked candidates and wraps each scan independently. For a candidate it can own, the worker keeps one checked-out PostgreSQL session and its advisory lock from claim through finalization. A short claim transaction increments both attempt counters and inserts the running attempt. Processing runs outside the transaction.
@@ -86,7 +100,7 @@ backend/             # NestJS API and worker entry points
   src/database/      # PostgreSQL provider, domain schema, migration runner
   src/migrate.ts     # One-shot migration entry point
   src/health/        # Database health endpoint
-  src/webhooks/      # Ingestion and duplicate handling
+  src/webhooks/      # Ingestion, operational queries, and manual retry
   src/worker/        # Polling, session ownership, transitions, and simulation
   drizzle/           # Versioned SQL and Drizzle migration metadata
   test/              # Automated tests
@@ -139,6 +153,8 @@ To start a worker in a separate terminal, run `npm --prefix backend run start:wo
 
 ## Verification and limitations
 
+Phase 4 verification passed 45 unit and HTTP tests and 28 PostgreSQL integration tests. Live Docker verification checked filtered pagination and event details. Two retries waiting on the same row lock returned 202 and 409. A delayed replay returned 409 after a worker exhausted the fresh cycle, with the newer failed state and history intact.
+
 Phase 3 verification passed 45 unit and HTTP tests and 22 PostgreSQL integration tests. The suites cover ingestion, concurrent workers, terminal retries, polling fairness, rollback and recovery on session loss, and uncertain lock, commit, and unlock results. Live Docker verification confirmed overlapping work and recovered a slow event after killing its owner on the last retry slot. The survivor refunded the slot, observed backoff, and committed one business row.
 
 ### PostgreSQL integration tests
@@ -166,6 +182,39 @@ $body = @{ eventId = $id; type = 'order.created'; data = @{ orderId = 'ORD-1001'
   (Invoke-WebRequest -Uri http://127.0.0.1:3000/webhooks -Method Post -ContentType 'application/json' -Body $body).StatusCode
 }
 docker compose exec -T postgres psql -U surpluss -d surpluss -c "SELECT event_id, status, attempt_count FROM webhook_events WHERE event_id = '$id'; SELECT order_id FROM processed_orders WHERE event_id = '$id';"
+```
+
+### Manual retry check
+
+For a one-attempt demonstration, start Compose with `MAX_ATTEMPTS=1`. The setting applies to new events. The PowerShell example waits for an `always_fail` event, retries it with its observed lifetime count, then submits the same request after the new cycle has failed. The first retry returns 202 and the late repeat returns 409.
+
+```powershell
+$env:MAX_ATTEMPTS = '1'
+docker compose up --wait
+$base = 'http://127.0.0.1:3000/webhooks'
+$id = "manual-retry-$([guid]::NewGuid())"
+$eventUrl = "$base/$([uri]::EscapeDataString($id))"
+$payload = @{ eventId = $id; type = 'order.created'; data = @{ orderId = $id; simulate = 'always_fail' } } | ConvertTo-Json -Compress
+Invoke-RestMethod $base -Method Post -ContentType 'application/json' -Body $payload
+
+function Wait-ForFailed($url, $count) {
+  $deadline = (Get-Date).AddSeconds(15)
+  do {
+    $event = Invoke-RestMethod $url
+    if ($event.status -eq 'failed' -and $event.attemptCount -eq $count) { return $event }
+    Start-Sleep -Milliseconds 100
+  } until ((Get-Date) -ge $deadline)
+  throw "No failed event with attempt count $count"
+}
+
+$first = Wait-ForFailed $eventUrl 1
+$retryBody = @{ expectedAttemptCount = $first.attemptCount } | ConvertTo-Json -Compress
+$retryBody | curl.exe -sS -i -H 'Content-Type: application/json' --data-binary '@-' "$eventUrl/retry"
+$second = Wait-ForFailed $eventUrl 2
+$retryBody | curl.exe -sS -i -H 'Content-Type: application/json' --data-binary '@-' "$eventUrl/retry"
+$second | ConvertTo-Json -Depth 10
+Invoke-RestMethod "${base}?status=failed&limit=10&offset=0"
+Remove-Item Env:MAX_ATTEMPTS
 ```
 
 ### Manual worker checks
@@ -208,9 +257,11 @@ Recovery waits for PostgreSQL to detect disconnects. A hung worker with a live s
 
 PostgreSQL parses the original JSON to preserve numeric precision and stores it as JSONB with canonical formatting. PostgreSQL text, JSONB, and index limits can reject otherwise well-formed input, such as a null character in a string.
 
+Offset pages can shift as new events arrive or statuses change. Standard URL clients normalize literal `.` and `..` event IDs as path segments, even when percent-encoded. A future query-parameter route or opaque lookup key could make those IDs addressable without changing ingestion.
+
 ## Next steps
 
-Add operational reads and conditional manual retry next so an operator can inspect attempt history and safely requeue a failed event. Then expose those operations in the Next.js frontend.
+Expose the operational APIs in Next.js. The UI can display attempt history and send the observed lifetime attempt count when retrying a failed event.
 
 ## Documentation
 

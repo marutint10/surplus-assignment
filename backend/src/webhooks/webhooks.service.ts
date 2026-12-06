@@ -1,42 +1,13 @@
-import {
-  BadRequestException,
-  Injectable,
-  InternalServerErrorException,
-  Logger,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DrizzleQueryError, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { Environment } from '../config/environment';
 import { DatabaseService } from '../database/database.service';
+import {
+  databaseError,
+  failDatabaseOperation,
+} from '../database/database-errors';
 import { webhookEvents } from '../database/schema';
-
-const unavailableCodes = new Set([
-  '57P01',
-  '57P02',
-  '57P03',
-  '53300',
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'ECONNABORTED',
-  'EPIPE',
-  'ETIMEDOUT',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-]);
-
-function databaseError(error: unknown): { code: string; message: string } {
-  const cause: unknown =
-    error instanceof DrizzleQueryError ? error.cause : error;
-  if (!(cause instanceof Error)) {
-    return { code: '', message: '' };
-  }
-  const code =
-    'code' in cause && typeof cause.code === 'string' ? cause.code : '';
-  return { code, message: cause.message };
-}
 
 function isUnrepresentablePayload(error: unknown): boolean {
   const { code, message } = databaseError(error);
@@ -83,7 +54,7 @@ export class WebhooksService {
         return;
       } catch (error: unknown) {
         if (!isUnrepresentablePayload(error)) {
-          this.failDatabaseOperation(error);
+          failDatabaseOperation(error, this.logger);
         }
       }
     }
@@ -100,7 +71,7 @@ export class WebhooksService {
             'eventId cannot be stored in PostgreSQL',
           );
         }
-        return this.failDatabaseOperation(error);
+        return failDatabaseOperation(error, this.logger);
       });
 
     if (!existing) {
@@ -110,26 +81,5 @@ export class WebhooksService {
           : 'Payload cannot be stored in PostgreSQL',
       );
     }
-  }
-
-  private failDatabaseOperation(error: unknown): never {
-    const { code, message } = databaseError(error);
-    if (
-      code.startsWith('08') ||
-      unavailableCodes.has(code) ||
-      /^(Connection terminated|timeout exceeded when trying to connect|Query read timeout)/.test(
-        message,
-      ) ||
-      (code === '55000' &&
-        message.endsWith('is not currently accepting connections'))
-    ) {
-      throw new ServiceUnavailableException('PostgreSQL unavailable');
-    }
-
-    // Drizzle's query error can include the complete payload in its parameters.
-    this.logger.error(
-      `Webhook database operation failed (${code || 'unknown error code'})`,
-    );
-    throw new InternalServerErrorException('Webhook database operation failed');
   }
 }
