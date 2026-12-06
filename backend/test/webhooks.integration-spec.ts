@@ -366,7 +366,7 @@ describe('Webhook API with PostgreSQL', () => {
     expect(stored.counter).toBe('9007199254740993');
     const detail = await get(`/${eventId}`);
     expect(detail.status).toBe(200);
-    expect(await detail.text()).toContain('"counter":9007199254740993');
+    expect(await detail.text()).toMatch(/"counter":\s*9007199254740993/);
   });
 
   it('handles a PostgreSQL-unrepresentable payload without losing accepted fields', async () => {
@@ -382,6 +382,41 @@ describe('Webhook API with PostgreSQL', () => {
     expect((await post(event('id-\ufffd'))).status).toBe(202);
     expect((await post(event('id-\ud800'))).status).toBe(400);
   });
+
+  it('reads deeply nested accepted payloads without rounding or overflowing the JavaScript stack', async () => {
+    const eventId = randomUUID();
+    const nested = '['.repeat(12_000) + '9007199254740993' + ']'.repeat(12_000);
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: `{"eventId":"${eventId}","type":"order.created","data":{"orderId":"order"},"extra":${nested}}`,
+      signal: AbortSignal.timeout(8_000),
+    });
+    expect(response.status).toBe(202);
+    const detail = await get(`/${eventId}`);
+    expect(detail.status).toBe(200);
+    expect(detail.headers.get('content-type')).toMatch(/^application\/json/);
+    expect(await detail.text()).toContain(nested);
+  });
+
+  it.each([true, false])(
+    'preserves big-endian UTF-16 JSON with BOM=%s',
+    async (bom) => {
+      const payload = event(randomUUID(), 'UTF-16BE');
+      const raw = Buffer.from(
+        `${bom ? '\ufeff' : ''}${JSON.stringify(payload)}`,
+        'utf16le',
+      ).swap16();
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json; charset=utf-16' },
+        body: new Uint8Array(raw),
+        signal: AbortSignal.timeout(8_000),
+      });
+      expect(response.status).toBe(202);
+      expect((await rows(payload.eventId))[0]?.payload).toEqual(payload);
+    },
+  );
 
   it('returns 503 for both paths during PostgreSQL unavailability and accepts safe retries', async () => {
     if (!admin) throw new Error('Integration admin pool was not initialized');

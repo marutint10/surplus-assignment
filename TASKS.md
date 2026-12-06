@@ -28,3 +28,12 @@
 - [x] Build, type checking, lint, formatting, and Compose configuration validation
 - [x] 45 unit and HTTP tests and 28 PostgreSQL integration tests passed
 - [x] Live Docker verified one 202 and one 409 for concurrent retries, and 409 for a delayed replay after the new cycle failed
+
+## Phase 5 - Worker Integration and Failure Verification
+- [x] Reviewed backend invariants and fixed deeply nested detail responses and big-endian UTF-16 ingestion
+- [x] Build, type checking, lint, formatting, migration metadata, and Compose configuration checks passed
+- [x] 45 unit and HTTP tests and 31 PostgreSQL integration tests passed
+- [x] TypeScript core demonstrations passed in Docker, including a final-slot crash, outage recovery, and volume persistence
+- [x] Live SIGTERM recovered an active event with one business row
+- [x] Compose-network burst acknowledged and completed 500 concurrent events in 2.302 seconds with 500 matching business rows
+- [x] Documented published-port refusals and verified every event acknowledged in both published-port runs completed

@@ -50,31 +50,9 @@ function serializeSummary(row: SummaryRow): WebhookSummaryResponse {
   };
 }
 
-declare global {
-  interface JSON {
-    rawJSON(text: string): object;
-  }
-}
-
-function parsePayload(json: string): Record<string, unknown> {
-  // JSONB is read as text so Nest can serialize original JSON numbers without rounding.
-  const payload: unknown = JSON.parse(
-    json,
-    (_key: string, value: unknown, context?: { source: string }) =>
-      typeof value === 'number' && context
-        ? JSON.rawJSON(context.source)
-        : value,
-  );
-
-  if (
-    typeof payload !== 'object' ||
-    payload === null ||
-    Array.isArray(payload)
-  ) {
-    throw new Error('Expected a stored webhook object');
-  }
-  return { ...payload };
-}
+type WebhookDetailDocument = Omit<WebhookDetailResponse, 'payload'> & {
+  payloadJson: string;
+};
 
 @Injectable()
 export class WebhookOperationsService {
@@ -106,7 +84,7 @@ export class WebhookOperationsService {
     };
   }
 
-  async detail(eventId: string): Promise<WebhookDetailResponse> {
+  async detail(eventId: string): Promise<WebhookDetailDocument> {
     const detail = await this.transaction('snapshot', async (db) => {
       const [row] = await db
         .select({
@@ -146,7 +124,7 @@ export class WebhookOperationsService {
     const { summary, payload, attempts, processedOrder } = detail;
     return {
       ...serializeSummary(summary),
-      payload: parsePayload(payload),
+      payloadJson: payload,
       attempts: attempts.map((attempt) => ({
         ...attempt,
         startedAt: attempt.startedAt.toISOString(),

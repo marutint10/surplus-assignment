@@ -4,6 +4,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Headers,
   HttpCode,
   HttpStatus,
@@ -16,7 +17,6 @@ import {
   ListWebhooksQuery,
   RetryWebhookBody,
   type WebhookAcceptedResponse,
-  type WebhookDetailResponse,
   type WebhookListResponse,
 } from './webhook-operations.dto';
 import { WebhookOperationsService } from './webhook-operations.service';
@@ -56,8 +56,14 @@ export class WebhooksController {
   }
 
   @Get(':eventId')
-  detail(@Param('eventId') eventId: string): Promise<WebhookDetailResponse> {
-    return this.operations.detail(validateEventId(eventId));
+  @Header('Content-Type', 'application/json; charset=utf-8')
+  async detail(@Param('eventId') eventId: string): Promise<string> {
+    const { payloadJson, ...metadata } = await this.operations.detail(
+      validateEventId(eventId),
+    );
+    // PostgreSQL supplies a validated JSONB object. Splice it into the
+    // serialized envelope to preserve precision and avoid recursive JS traversal.
+    return `${JSON.stringify(metadata).slice(0, -1)},"payload":${payloadJson}}`;
   }
 
   @Post(':eventId/retry')
@@ -92,7 +98,15 @@ export class WebhooksController {
       if (mediaType.essence !== 'application/json') {
         throw new BadRequestException('Request must contain application/json');
       }
-      const charset = mediaType.params.get('charset') ?? 'utf-8';
+      let charset = (mediaType.params.get('charset') ?? 'utf-8').toLowerCase();
+      // For generic UTF-16, mirror JSON's BOM/initial ASCII byte order rather
+      // than the WHATWG decoder's unconditional little-endian default.
+      if (
+        charset === 'utf-16' &&
+        (rawBody[0] === 0 || (rawBody[0] === 0xfe && rawBody[1] === 0xff))
+      ) {
+        charset = 'utf-16be';
+      }
       json = new TextDecoder(charset, { fatal: true }).decode(rawBody);
     } catch (error: unknown) {
       if (error instanceof BadRequestException) throw error;

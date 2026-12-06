@@ -4,7 +4,7 @@ A TypeScript webhook processing service for the Surpluss Full Stack Software Eng
 
 ## Current status
 
-Phase 4 adds paginated event listing, event details, and conditional manual retry to the NestJS API. Two workers claim and process stored events, retry ordinary failures, and recover abandoned attempts. The one-shot migration service prepares PostgreSQL before the API and workers start.
+The backend is implemented and verified through Phase 5. It exposes paginated event listing, event details, and conditional manual retry. Two workers claim and process stored events, retry ordinary failures, and recover abandoned attempts. The one-shot migration service prepares PostgreSQL before the API and workers start.
 
 The Next.js frontend is planned. See the [system design](./design.md) for its approved behavior.
 
@@ -103,6 +103,7 @@ backend/             # NestJS API and worker entry points
   src/webhooks/      # Ingestion, operational queries, and manual retry
   src/worker/        # Polling, session ownership, transitions, and simulation
   drizzle/           # Versioned SQL and Drizzle migration metadata
+  scripts/verify.ts  # Reproducible Docker demonstrations and burst measurement
   test/              # Automated tests
   .env.example       # Host backend configuration
 docker-compose.yml   # Local services
@@ -153,9 +154,50 @@ To start a worker in a separate terminal, run `npm --prefix backend run start:wo
 
 ## Verification and limitations
 
-Phase 4 verification passed 45 unit and HTTP tests and 28 PostgreSQL integration tests. Live Docker verification checked filtered pagination and event details. Two retries waiting on the same row lock returned 202 and 409. A delayed replay returned 409 after a worker exhausted the fresh cycle, with the newer failed state and history intact.
+### Run the backend demonstrations
 
-Phase 3 verification passed 45 unit and HTTP tests and 22 PostgreSQL integration tests. The suites cover ingestion, concurrent workers, terminal retries, polling fairness, rollback and recovery on session loss, and uncertain lock, commit, and unlock results. Live Docker verification confirmed overlapping work and recovered a slow event after killing its owner on the last retry slot. The survivor refunded the slot, observed backoff, and committed one business row.
+From the repository root, use an isolated Compose project with the sample database credentials and separate loopback ports. The TypeScript driver asserts each scenario and exits with a nonzero status on failure. `core` checks sequential and concurrent duplicates, temporary and permanent failures, overlapping workers, an actual `docker kill`, concurrent and delayed manual retry, a database outage, and persistence after container recreation.
+
+```powershell
+$env:API_PORT = '5500'
+$env:POSTGRES_PORT = '55435'
+$env:MAX_ATTEMPTS = '3'
+$env:WORKER_POLL_MS = '250'
+$env:RETRY_BASE_MS = '1000'
+$env:RETRY_MAX_MS = '30000'
+docker compose -p surpluss-phase5 --env-file .env.example up --wait
+npm.cmd --prefix backend run verify -- core
+$verifyScript = (Resolve-Path backend/scripts/verify.ts).Path
+docker run --rm --network surpluss-phase5_default -e VERIFY_COMPOSE_NETWORK=1 --mount "type=bind,source=$verifyScript,target=/app/verify.mts,readonly" --entrypoint node surpluss-backend:local --experimental-strip-types /app/verify.mts burst
+
+$env:MAX_ATTEMPTS = '1'
+docker compose -p surpluss-phase5 --env-file .env.example up --wait
+npm.cmd --prefix backend run verify -- crash
+docker compose -p surpluss-phase5 --env-file .env.example down
+```
+
+`burst` launches 500 unique `ok` events together on the Compose network, with a concurrent health probe. It measures client-observed request latency through the response body, and elapsed time from launch until a database poll sees every acknowledged event in a terminal state. It checks that all 500 complete with exactly one matching business record per ID within 60 seconds. The project retains its volume. Each run generates fresh event IDs.
+
+### Phase 5 results
+
+All 45 unit and HTTP tests and 31 real PostgreSQL integration tests passed. Live Docker runs confirmed 27 duplicate deliveries, including 24 simultaneous submissions, converged on one attempt and one business row. Slow attempts overlapped by 2.772 seconds across the two workers. Temporary failure succeeded on attempt three, with observed retry gaps of 1,023 and 2,033 ms. Permanent failure stopped after three attempts and produced no business row. Killing an owner on the final budget slot led to one abandoned attempt, one refunded slot, and one business row from the survivor. A separate SIGTERM check stopped the active owner in 345 ms and the survivor completed its event with one business row. Concurrent manual retry returned 202 and 409, and delayed replay returned 409 after the new cycle failed. During a PostgreSQL outage, ingestion, duplicate verification, and health returned 503. Existing results persisted after Compose recreation.
+
+The audit reproduced two API bugs. A detail read of an accepted, deeply nested payload could overflow the JavaScript stack. Detail responses now use PostgreSQL's JSON representation directly to preserve nesting and exact numbers. Generic UTF-16 decoding could interpret a big-endian body using the wrong byte order. Ingestion now detects the correct byte order, and tests cover big-endian bodies with and without a BOM.
+
+| Burst metric | Compose network | Windows published port |
+| --- | ---: | ---: |
+| Submissions | 500 | 500 |
+| HTTP 202 acknowledgements | 500 | 420 |
+| Failed requests | 0 | 80 (`ECONNREFUSED`) |
+| Per-request latency, min / p50 / p95 / p99 / max | 206 / 387 / 510 / 538 / 555 ms | 85 / 305 / 346 / 350 / 351 ms |
+| Last response or transport error observed | 598 ms | 411 ms |
+| All acknowledged events observed terminal | 2,302 ms | 2,031 ms |
+| Final event states | 500 completed | 420 completed, 80 absent |
+| Processed business records | 500 | 420 |
+| Missing / duplicate / mismatched business records among acknowledged IDs | 0 / 0 / 0 | 0 / 0 / 0 |
+| Concurrent health probe | 200 in 168 ms | 200 in 133 ms |
+
+An earlier published-port run acknowledged 397 requests and recorded 103 transport failures. Every acknowledged event completed with one business row in both published-port runs. The limit was observed on the published-port path in this environment. The same 500-request scenario passed on the Compose network. To reproduce the published-port comparison, run `npm.cmd --prefix backend run verify -- burst` while the isolated stack is up. The driver reports connection failures and exits nonzero if any submission fails.
 
 ### PostgreSQL integration tests
 

@@ -16,7 +16,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "jest --runInBand",
-    "test:integration": "jest --runInBand --config jest.integration.config.cjs"
+    "test:integration": "jest --runInBand --config jest.integration.config.cjs",
+    "verify": "node --experimental-strip-types scripts/verify.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.12",
