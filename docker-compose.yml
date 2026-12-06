@@ -1,0 +1,55 @@
+x-backend: &backend
+  image: surpluss-backend:local
+  pull_policy: never
+  init: true
+  environment: &backend-env
+    DATABASE_URL: postgresql://${POSTGRES_USER:-surpluss}:${POSTGRES_PASSWORD:-surpluss}@postgres:5432/${POSTGRES_DB:-surpluss}
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-surpluss}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-surpluss}
+      POSTGRES_DB: ${POSTGRES_DB:-surpluss}
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    <<: *backend
+    build: ./backend
+    ports:
+      - '127.0.0.1:${API_PORT:-3000}:3000'
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3000/health').then(response => process.exit(response.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+  worker-1:
+    <<: *backend
+    command: ['node', 'dist/worker.js']
+    environment:
+      <<: *backend-env
+      WORKER_ID: worker-1
+
+  worker-2:
+    <<: *backend
+    command: ['node', 'dist/worker.js']
+    environment:
+      <<: *backend-env
+      WORKER_ID: worker-2
+
+volumes:
+  postgres-data:
+
