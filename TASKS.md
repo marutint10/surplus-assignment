@@ -37,3 +37,11 @@
 - [x] Live SIGTERM recovered an active event with one business row
 - [x] Compose-network burst acknowledged and completed 500 concurrent events in 2.302 seconds with 500 matching business rows
 - [x] Documented published-port refusals and verified every event acknowledged in both published-port runs completed
+
+## Phase 6 - Next.js Operations Dashboard and Complete Compose Startup
+
+- [x] Built the status-filtered, paginated operations dashboard with event details, attempts, processed orders, and polling
+- [x] Verified conditional manual retry and HTTP 409 refresh against the real API
+- [x] Added the same-origin API route and verified full Compose startup and recovery from an actual API outage
+- [x] Passed frontend build, type checking, lint, formatting, 3 unit tests, and 4 Chromium tests
+- [x] Passed backend build, type checking, lint, formatting, 45 unit and HTTP tests, and 31 PostgreSQL integration tests

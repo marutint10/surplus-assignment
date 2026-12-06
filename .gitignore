@@ -6,4 +6,8 @@ coverage/
 .env
 .env.*
 !.env.example
+.next/
+next-env.d.ts
+playwright-report/
+test-results/
 

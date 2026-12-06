@@ -4,24 +4,25 @@ A TypeScript webhook processing service for the Surpluss Full Stack Software Eng
 
 ## Current status
 
-The backend is implemented and verified through Phase 5. It exposes paginated event listing, event details, and conditional manual retry. Two workers claim and process stored events, retry ordinary failures, and recover abandoned attempts. The one-shot migration service prepares PostgreSQL before the API and workers start.
-
-The Next.js frontend is planned. See the [system design](./design.md) for its approved behavior.
+The application includes a Next.js operations dashboard, a NestJS API, and two workers that claim events, retry ordinary failures, and recover abandoned attempts. The one-shot migration service prepares PostgreSQL before the API and workers start.
 
 ## Quick start
 
-Use Docker with a Compose version that supports `up --wait`. The image uses Node.js 22. Use Node.js 22.13 or later and npm for host development. Run these commands from the repository root.
+Run `docker compose up` from the repository root to start the complete application with the local defaults. Open the dashboard at [http://127.0.0.1:3001](http://127.0.0.1:3001). The images use Node.js 22. Use Node.js 22.13 or later and npm for host development.
+
+To start in the background and wait for the health checks, use a Compose version that supports `up --wait`.
 
 ```bash
 docker compose up --wait
 docker compose ps -a
 docker compose logs migrate worker-1 worker-2
 curl -i http://127.0.0.1:3000/health
+curl -i 'http://127.0.0.1:3001/api/webhooks?limit=1'
 ```
 
 On Windows PowerShell, use `curl.exe`. `GET /health` executes `SELECT 1` and returns HTTP 200 with `{"status":"ok"}` on success or HTTP 503 on query failure. The `migrate` service should exit with code 0. The worker logs should contain `Worker worker-1 initialized` and `Worker worker-2 initialized`.
 
-The optional root `.env` uses the variables in [`.env.example`](./.env.example). The API and PostgreSQL publish on loopback at `API_PORT` (3000) and `POSTGRES_PORT` (5432). PostgreSQL initializes from `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`. Use URL-safe values for these local settings because Compose interpolates them into the backend connection URL. Changing initialization values after the first startup also requires updating the existing database.
+The optional root `.env` uses the variables in [`.env.example`](./.env.example). The dashboard, API, and PostgreSQL publish on loopback at `FRONTEND_PORT` (3001), `API_PORT` (3000), and `POSTGRES_PORT` (5432). Compose sets the frontend's server-only `BACKEND_URL` to `http://api:3000`. Changing a published port leaves that internal address unchanged. PostgreSQL initializes from `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`. Use URL-safe values for these local settings because Compose interpolates them into the backend connection URL. Changing initialization values after the first startup also requires updating the existing database.
 
 `MAX_ATTEMPTS` defaults to 5 and accepts positive PostgreSQL integers up to 2,147,483,647. The API copies it into each newly accepted event. Resending an event preserves its original budget.
 
@@ -33,19 +34,19 @@ Stop the stack with the following command. The named `postgres-data` volume pers
 docker compose down
 ```
 
-The final submission needs clean-clone startup with `docker compose up`, including the Next.js service and any migration dependency.
-
 ## Architecture
 
 ```mermaid
 flowchart LR
     Sender[Webhook sender] -->|POST /webhooks| API[NestJS API]
+    Browser[Operations dashboard] -->|Same-origin /api/webhooks| Frontend[Next.js route handler]
+    Frontend -->|Operations endpoints| API
     API -->|Insert or verify| DB[(PostgreSQL)]
     Workers[Two independent workers] -->|Claim, recover, finalize| DB
     Migration[One-shot migration service] -->|Apply versioned SQL| DB
 ```
 
-Compose starts PostgreSQL, then runs `migrate` after PostgreSQL becomes healthy. The API and both workers start after `migrate` exits successfully. All four backend services share one image. The migrator applies the SQL in `backend/drizzle/` and records it in the Drizzle migration journal.
+Compose starts PostgreSQL, then runs `migrate` after PostgreSQL becomes healthy. The API and both workers start after `migrate` exits successfully. The frontend waits for API readiness. The API, workers, and migration service share one image. The migrator applies the SQL in `backend/drizzle/` and records it in the Drizzle migration journal.
 
 ### Ingestion
 
@@ -72,6 +73,14 @@ Event summaries expose `eventId`, `type`, `status`, `attemptCount`, `attemptsInC
 URL-encode the exact event ID as a path segment. Invalid query parameters, IDs, or retry bodies return 400. PostgreSQL unavailability returns 503. List responses omit payloads, attempt history, and business records.
 
 Retry locks the event row and rechecks its current status and lifetime count before changing it. It sets the event to `pending`, makes it due immediately using database time, clears the last error, and resets `attemptsInCycle` to zero. The original payload, lifetime count, configured maximum, and attempt history are preserved. A concurrent retry with the same count can succeed only once. A delayed repeat still returns 409 if the new cycle has already failed with a higher lifetime count. On 409, reload the detail before deciding whether to retry again.
+
+### Operations dashboard
+
+The dashboard lists ten events per page with status filtering, lifetime attempt counts, current retry budget usage, UTC timestamps, and the last error. Select an event ID to inspect its accepted JSON payload, attempt history with worker IDs and outcomes, and any processed order. The payload is displayed as stored by PostgreSQL, preserving large numeric values.
+
+List and open detail views poll at three-second intervals after their previous requests settle. Reads and retry actions share a serial request queue within the page. For failed events, **Retry event** sends the lifetime attempt count shown in the detail view. A 409 displays a conflict message and refreshes the list and detail. The NestJS API determines retry eligibility.
+
+The browser uses the Next.js route handler at `/api/webhooks` for listing, detail, and manual retry. The backend's ingestion endpoint remains at `POST /webhooks` on the API port.
 
 ### Worker processing
 
@@ -106,6 +115,11 @@ backend/             # NestJS API and worker entry points
   scripts/verify.ts  # Reproducible Docker demonstrations and burst measurement
   test/              # Automated tests
   .env.example       # Host backend configuration
+frontend/            # Next.js App Router dashboard and same-origin API route
+  app/               # Page, event details, styles, and proxy
+  lib/               # Typed API client and polling
+  tests/             # TypeScript unit and Chromium browser tests
+  .env.example       # Host frontend configuration
 docker-compose.yml   # Local services
 .env.example         # Compose configuration
 AGENTS.md            # Engineering instructions for coding agents
@@ -123,7 +137,8 @@ design.md            # Requirements, design and acceptance criteria
 | Jest / ts-jest | Configuration and HTTP tests in TypeScript |
 | ESLint / Prettier | Linting and formatting |
 | Docker Compose | Reproducible multi-container startup |
-| Next.js (planned) | Required frontend, simple operations page |
+| Next.js / React / Tailwind CSS | Operations page, server-side forwarding, and responsive styles |
+| Playwright | TypeScript unit checks and Chromium verification against Compose |
 
 ## Common development commands
 
@@ -136,6 +151,12 @@ npm --prefix backend run lint
 npm --prefix backend run format:check
 npm --prefix backend test
 docker compose config --quiet
+npm --prefix frontend ci
+npm --prefix frontend run build
+npm --prefix frontend run typecheck
+npm --prefix frontend run lint
+npm --prefix frontend run format:check
+npm --prefix frontend test
 ```
 
 Use `npm.cmd` in PowerShell if execution policy requires it. Run `docker compose logs --tail=100` for recent service logs or `npm --prefix backend run format` to apply formatting.
@@ -152,7 +173,34 @@ npm --prefix backend start
 
 To start a worker in a separate terminal, run `npm --prefix backend run start:worker`. Stop host processes with Ctrl+C and stop PostgreSQL with `docker compose down`. With `DATABASE_URL` configured, `npm --prefix backend run db:generate -- --name <name>` generates a migration after schema changes and `npm --prefix backend run db:check` checks migration metadata. Apply migrations using one runner at a time.
 
+### Run the frontend on the host
+
+Leave port 3001 free for Next.js. Start the API and workers on the host or run `docker compose up --wait api worker-1 worker-2` to start the backend services and their dependencies. Run `npm --prefix frontend ci`, then `npm --prefix frontend run dev`. Open [http://127.0.0.1:3001](http://127.0.0.1:3001).
+
+The frontend defaults to `BACKEND_URL=http://127.0.0.1:3000` for host development. To use another API port, set `BACKEND_URL` in `frontend/.env.local` using [`frontend/.env.example`](./frontend/.env.example) as a template. The value is read on the server.
+
 ## Verification and limitations
+
+### Verify the dashboard
+
+Run from the repository root with the default ports free. The browser suite submits real events, so use a dedicated Compose project with the default retry settings. The named project volume is retained and each test run uses fresh event IDs.
+
+```bash
+docker compose -p surpluss-phase6 up --wait
+npm --prefix frontend ci
+npm --prefix frontend exec -- playwright install chromium
+npm --prefix frontend test
+npm --prefix frontend run test:e2e
+docker compose -p surpluss-phase6 down
+```
+
+If you published different ports, set `PLAYWRIGHT_BASE_URL` and `TEST_API_URL` to the dashboard and API URLs before running the browser suite. For an interactive check while Compose is up, submit events with the [manual worker commands](#manual-worker-checks) and use the dashboard to inspect their attempts and retry a failed event. To see the actual API outage state on the dedicated project, run `docker compose -p surpluss-phase6 stop api`, refresh the dashboard, and then run `docker compose -p surpluss-phase6 start api`. Polling restores the list when the API returns.
+
+### Phase 6 results
+
+The production frontend build, TypeScript checks, lint, and formatting passed. All 3 frontend unit tests and 4 Chromium tests passed. Browser coverage included real pagination and filtering, loading and filtered-empty states, the details panel at desktop and narrow viewport widths, automatic processing updates, temporary and permanent failures, and manual retry with both 202 and 409. The 409 came from a competing request against the live API.
+
+The full Docker Compose stack started on the default ports with both workers running, the migrator exiting successfully, and PostgreSQL, the API, and the frontend healthy. Stopping the API container returned 503 through the dashboard proxy and displayed an outage message. The event table recovered through polling after the API restarted. All 45 backend unit and HTTP tests and 31 PostgreSQL integration tests also passed.
 
 ### Run the backend demonstrations
 
@@ -161,6 +209,7 @@ From the repository root, use an isolated Compose project with the sample databa
 ```powershell
 $env:API_PORT = '5500'
 $env:POSTGRES_PORT = '55435'
+$env:FRONTEND_PORT = '5501'
 $env:MAX_ATTEMPTS = '3'
 $env:WORKER_POLL_MS = '250'
 $env:RETRY_BASE_MS = '1000'
@@ -301,9 +350,7 @@ PostgreSQL parses the original JSON to preserve numeric precision and stores it 
 
 Offset pages can shift as new events arrive or statuses change. Standard URL clients normalize literal `.` and `..` event IDs as path segments, even when percent-encoded. A future query-parameter route or opaque lookup key could make those IDs addressable without changing ingestion.
 
-## Next steps
-
-Expose the operational APIs in Next.js. The UI can display attempt history and send the observed lifetime attempt count when retrying a failed event.
+The dashboard and API have no authentication and publish on loopback for local use.
 
 ## Documentation
 
