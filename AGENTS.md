@@ -63,3 +63,23 @@ A phase is complete only when its acceptance criteria are satisfied and verifica
 5. Exact reproduction commands where they apply.
 
 Do not claim tests passed without running them. Do not update documentation to say a future feature works. Do not conceal failing tests, use fake success data, or fabricate performance measurements. Prioritize a solution the developer can explain in an interview.
+
+## Design Document Governance
+
+design.md is the approved system design and implementation
+specification.
+
+- Do not modify design.md during routine implementation.
+- Do not use design.md to track implementation progress.
+- If implementation reveals a design flaw, report the issue,
+  explain its impact, and propose a solution.
+- Architectural changes require explicit approval before
+  modifying the design or implementing the change.
+- Update README.md when implemented functionality, setup
+  instructions, API contracts or known limitations change.
+- Use TASKS.md to identify completed and remaining work.
+- Mark tasks as complete only after implementation and
+  relevant verification.
+- Record actual verification results in TASKS.md.
+- Never mark unimplemented or unverified functionality
+  as complete.

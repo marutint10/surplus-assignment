@@ -1,10 +1,13 @@
 # Reliable Webhook Processor - System Design
 
-## 1. Purpose and status
+## 1. Purpose
 
 Build a small, reliable webhook service for the Surpluss Full Stack Software Engineer assessment. The system accepts events durably, processes them asynchronously with independent workers, and remains recoverable under duplicate deliveries, transient failures and worker crashes.
 
-The assessment PDF in the repository defines the requirements. This document records the approved implementation design. Phase 1 provides NestJS infrastructure, PostgreSQL, a health endpoint, and two idle workers. The domain features below are planned for subsequent phases.
+The Surpluss assessment PDF defines the project requirements.
+This document records the approved system architecture,
+feature breakdown, implementation approach, engineering
+decisions, constraints, and acceptance criteria.
 
 ### Scope
 
@@ -367,15 +370,32 @@ Provide reproducible sample commands, seed data, or scripts for every core demon
 
 ## 14. Implementation sequence
 
-1. Foundation — reported complete; inspect and preserve existing work.
-2. Schema/migrations and ingestion — real DB tests, duplicate protection, persistence.
-3. Worker implementation — implement ownership, claim, simulation, finalization, retry and recovery as a coherent vertical slice. Do not enable active workers that leave events indefinitely processing while later features are pending.
-4. Operational APIs and manual retry — test atomic transitions and history.
-5. Worker integration and failure verification — all core scenarios including crash windows and slow jobs; then burst.
-6. Next.js operations page and complete Compose startup.
-7. Final review — verify the submission checklist from a clean clone and provide the GitHub link.
+1. Foundation - initialize NestJS, PostgreSQL, configuration,
+   health checks, Docker Compose and independent worker processes.
 
-Update progress only after verification. If time is limited, prioritize core correctness and the required frontend startup over optional UI polish and the burst stretch.
+2. Schema, migrations and ingestion - implement database schemas,
+   constraints, versioned migrations, durable webhook ingestion,
+   duplicate protection and real PostgreSQL integration tests.
+
+3. Worker implementation - implement ownership, claim, simulation,
+   finalization, retry and recovery as a coherent vertical slice.
+   Do not enable active workers that leave events indefinitely
+   processing while later features are pending.
+
+4. Operational APIs and manual retry - implement event listing,
+   event details, attempt history and atomic manual retry transitions.
+
+5. Worker integration and failure verification - verify all core
+   scenarios including concurrency, crash windows and slow jobs;
+   then perform the burst test.
+
+6. Next.js operations page and complete Compose startup.
+
+7. Final review - verify the submission requirements from a
+   clean clone and provide the GitHub repository link.
+
+If time is limited, prioritize core correctness and the required
+frontend startup over optional UI polish and the burst stretch.
 
 ## 15. Trade-offs and future work
 
@@ -387,7 +407,7 @@ Update progress only after verification. If time is limited, prioritize core cor
 - One PostgreSQL instance, no retention policy, no authentication (local assessment only), offset pagination and limited observability. No production HA or security claim.
 - Next priorities after correctness: better failure/connection monitoring and operational alerts; production-grade webhook authentication and access controls before external exposure; then load testing, retention and scaling based on measured constraints. External side effects require a separate design before introduction.
 
-## 16. Submission checklist
+## 16. Submission acceptance criteria
 
 - [ ] Core requirements verified against real PostgreSQL and worker containers.
 - [ ] Provide a GitHub repository link with normal commit history.
