@@ -12,3 +12,11 @@
 - [x] Webhook endpoint
 - [x] Duplicate protection
 - [x] Integration tests
+
+## Phase 3 - Reliable Worker Processing
+- [x] Fair polling, session locks, atomic claims, and durable attempt history
+- [x] Failure simulation, atomic business completion, and bounded retries
+- [x] Crash recovery, atomic retry-budget refunds, and graceful shutdown
+- [x] Build, type checks, lint, formatting, and Compose configuration validation
+- [x] 45 unit and HTTP tests and 22 PostgreSQL integration tests passed
+- [x] Live Docker verified parallel workers, concurrent duplicates, and final-slot crash recovery after `docker kill` with exactly one business row

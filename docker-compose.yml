@@ -9,6 +9,12 @@ x-backend: &backend
     migrate:
       condition: service_completed_successfully
 
+x-worker-env: &worker-env
+  <<: *backend-env
+  WORKER_POLL_MS: ${WORKER_POLL_MS:-250}
+  RETRY_BASE_MS: ${RETRY_BASE_MS:-1000}
+  RETRY_MAX_MS: ${RETRY_MAX_MS:-30000}
+
 services:
   postgres:
     image: postgres:17-bookworm
@@ -47,16 +53,18 @@ services:
 
   worker-1:
     <<: *backend
+    stop_grace_period: 10s
     command: ['node', 'dist/worker.js']
     environment:
-      <<: *backend-env
+      <<: *worker-env
       WORKER_ID: worker-1
 
   worker-2:
     <<: *backend
+    stop_grace_period: 10s
     command: ['node', 'dist/worker.js']
     environment:
-      <<: *backend-env
+      <<: *worker-env
       WORKER_ID: worker-2
 
 volumes:

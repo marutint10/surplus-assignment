@@ -8,6 +8,9 @@ describe('validateEnvironment', () => {
       DATABASE_URL: databaseUrl,
       PORT: 3000,
       MAX_ATTEMPTS: 5,
+      WORKER_POLL_MS: 250,
+      RETRY_BASE_MS: 1000,
+      RETRY_MAX_MS: 30000,
     });
   });
 
@@ -23,6 +26,9 @@ describe('validateEnvironment', () => {
       PORT: 8080,
       MAX_ATTEMPTS: 5,
       WORKER_ID: 'worker-1',
+      WORKER_POLL_MS: 250,
+      RETRY_BASE_MS: 1000,
+      RETRY_MAX_MS: 30000,
     });
   });
 
@@ -62,4 +68,31 @@ describe('validateEnvironment', () => {
       ).toThrow('MAX_ATTEMPTS');
     },
   );
+
+  it('validates worker interval and backoff bounds', () => {
+    expect(
+      validateEnvironment({
+        DATABASE_URL: databaseUrl,
+        WORKER_POLL_MS: '15',
+        RETRY_BASE_MS: '5',
+        RETRY_MAX_MS: '5',
+      }),
+    ).toMatchObject({ WORKER_POLL_MS: 15, RETRY_BASE_MS: 5, RETRY_MAX_MS: 5 });
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: databaseUrl,
+        RETRY_BASE_MS: '10',
+        RETRY_MAX_MS: '9',
+      }),
+    ).toThrow('RETRY_MAX_MS');
+    expect(() =>
+      validateEnvironment({ DATABASE_URL: databaseUrl, RETRY_BASE_MS: '0' }),
+    ).toThrow('RETRY_BASE_MS');
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: databaseUrl,
+        WORKER_POLL_MS: '2147483648',
+      }),
+    ).toThrow('WORKER_POLL_MS');
+  });
 });

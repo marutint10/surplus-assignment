@@ -3,6 +3,22 @@ export interface Environment {
   PORT: number;
   MAX_ATTEMPTS: number;
   WORKER_ID?: string;
+  WORKER_POLL_MS: number;
+  RETRY_BASE_MS: number;
+  RETRY_MAX_MS: number;
+}
+
+function positiveInteger(
+  input: unknown,
+  name: string,
+  upperBound: number,
+): number {
+  const value =
+    typeof input === 'string' && /^\d+$/.test(input) ? Number(input) : NaN;
+  if (!Number.isInteger(value) || value < 1 || value > upperBound) {
+    throw new Error(`${name} must be an integer between 1 and ${upperBound}`);
+  }
+  return value;
 }
 
 export function validateEnvironment(
@@ -19,28 +35,29 @@ export function validateEnvironment(
     throw new Error('DATABASE_URL must be a valid PostgreSQL connection URL');
   }
 
-  const rawPort = input.PORT ?? '3000';
-  const port =
-    typeof rawPort === 'string' && /^\d+$/.test(rawPort)
-      ? Number(rawPort)
-      : NaN;
-
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('PORT must be an integer between 1 and 65535');
-  }
-
-  const rawMaxAttempts = input.MAX_ATTEMPTS ?? '5';
-  const maxAttempts =
-    typeof rawMaxAttempts === 'string' && /^\d+$/.test(rawMaxAttempts)
-      ? Number(rawMaxAttempts)
-      : NaN;
-
-  if (
-    !Number.isInteger(maxAttempts) ||
-    maxAttempts < 1 ||
-    maxAttempts > 2_147_483_647
-  ) {
-    throw new Error('MAX_ATTEMPTS must be a positive PostgreSQL integer');
+  const port = positiveInteger(input.PORT ?? '3000', 'PORT', 65_535);
+  const maxAttempts = positiveInteger(
+    input.MAX_ATTEMPTS ?? '5',
+    'MAX_ATTEMPTS',
+    2_147_483_647,
+  );
+  const pollMs = positiveInteger(
+    input.WORKER_POLL_MS ?? '250',
+    'WORKER_POLL_MS',
+    2_147_483_647,
+  );
+  const retryBaseMs = positiveInteger(
+    input.RETRY_BASE_MS ?? '1000',
+    'RETRY_BASE_MS',
+    2_147_483_647,
+  );
+  const retryMaxMs = positiveInteger(
+    input.RETRY_MAX_MS ?? '30000',
+    'RETRY_MAX_MS',
+    2_147_483_647,
+  );
+  if (retryMaxMs < retryBaseMs) {
+    throw new Error('RETRY_MAX_MS must be at least RETRY_BASE_MS');
   }
 
   const workerId = input.WORKER_ID;
@@ -57,5 +74,8 @@ export function validateEnvironment(
     PORT: port,
     MAX_ATTEMPTS: maxAttempts,
     WORKER_ID: workerId?.trim(),
+    WORKER_POLL_MS: pollMs,
+    RETRY_BASE_MS: retryBaseMs,
+    RETRY_MAX_MS: retryMaxMs,
   };
 }

@@ -4,9 +4,9 @@ A TypeScript webhook processing service for the Surpluss Full Stack Software Eng
 
 ## Current status
 
-Phase 2 adds durable webhook ingestion, the PostgreSQL domain schema, and a one-shot migration service. The NestJS API serves `POST /webhooks` and `GET /health`. Both workers initialize, log their IDs, and stay idle.
+Phase 3 adds two active workers that claim and process stored events, retry ordinary failures, and recover abandoned attempts. The NestJS API serves `POST /webhooks` and `GET /health`. The one-shot migration service prepares PostgreSQL before the API and workers start.
 
-Worker claiming, business processing, retry execution, crash recovery, operational APIs, and the Next.js frontend are planned. See the [system design](./design.md) for their approved behavior.
+Operational APIs, manual retry, and the Next.js frontend are planned. See the [system design](./design.md) for their approved behavior.
 
 ## Quick start
 
@@ -25,6 +25,8 @@ The optional root `.env` uses the variables in [`.env.example`](./.env.example).
 
 `MAX_ATTEMPTS` defaults to 5 and accepts positive PostgreSQL integers up to 2,147,483,647. The API copies it into each newly accepted event. Resending an event preserves its original budget.
 
+Workers accept `WORKER_POLL_MS` (250), `RETRY_BASE_MS` (1000), and `RETRY_MAX_MS` (30000). Each value is a positive integer up to 2,147,483,647. The retry cap must be at least the base delay.
+
 Stop the stack with the following command. The named `postgres-data` volume persists across container recreation.
 
 ```bash
@@ -39,6 +41,7 @@ The final submission needs clean-clone startup with `docker compose up`, includi
 flowchart LR
     Sender[Webhook sender] -->|POST /webhooks| API[NestJS API]
     API -->|Insert or verify| DB[(PostgreSQL)]
+    Workers[Two independent workers] -->|Claim, recover, finalize| DB
     Migration[One-shot migration service] -->|Apply versioned SQL| DB
 ```
 
@@ -56,7 +59,22 @@ Send a JSON object with a nonblank string `eventId`, nonblank string `type`, and
 
 Every accepted response contains `{"eventId":"…","accepted":true}`. Valid submissions use `INSERT ... ON CONFLICT (event_id) DO NOTHING`. The unique event key makes concurrent submissions converge on one row. If remaining fields are invalid, the API performs a read by the exact ID. That read can return 400 while a concurrent valid first delivery is still uncommitted. Duplicates preserve the original payload, timestamps, status, and budget.
 
-The approved design uses PostgreSQL for both event storage and job queuing to keep persistence and scheduling in one system. Once implemented, workers will hold per-event session advisory locks and commit the business row, attempt outcome, and completion state in one transaction. Recovery will refund an abandoned attempt's reserved retry slot while preserving its lifetime attempt number.
+### Worker processing
+
+Each worker alternates between due and recovery scans in batches of up to 32 candidates. It advances past locked candidates and wraps each scan independently. For a candidate it can own, the worker keeps one checked-out PostgreSQL session and its advisory lock from claim through finalization. A short claim transaction increments both attempt counters and inserts the running attempt. Processing runs outside the transaction.
+
+A successful attempt inserts the `processed_orders` row, marks the attempt succeeded, and completes the event in one transaction. Ordinary failure keeps the budget slot charged. PostgreSQL stores the next due time using capped exponential backoff, or marks the event permanently failed when the budget is exhausted.
+
+After PostgreSQL releases a lost owner's lock, a worker can mark the attempt abandoned and refund one budget slot in the same transaction. Recovery computes backoff from the count before the refund. The lifetime attempt number remains unchanged, so the next claim receives a higher ordinal. Uncertain sessions are discarded. On SIGTERM, workers stop claiming and cancel simulations, giving an already-started finalization up to six seconds to settle before discarding its session.
+
+| `data.simulate` | Result |
+| --- | --- |
+| Omitted or `ok` | Succeeds |
+| `fail_then_succeed:N` | Fails lifetime attempts 1 through N, then succeeds |
+| `always_fail` | Fails every attempt |
+| `slow:N` | Waits N seconds, then succeeds |
+
+`N` is a nonnegative safe integer. Malformed simulations fail as ordinary processing errors.
 
 ## Project structure
 
@@ -69,7 +87,7 @@ backend/             # NestJS API and worker entry points
   src/migrate.ts     # One-shot migration entry point
   src/health/        # Database health endpoint
   src/webhooks/      # Ingestion and duplicate handling
-  src/worker/        # Worker module and idle lifecycle
+  src/worker/        # Polling, session ownership, transitions, and simulation
   drizzle/           # Versioned SQL and Drizzle migration metadata
   test/              # Automated tests
   .env.example       # Host backend configuration
@@ -121,11 +139,11 @@ To start a worker in a separate terminal, run `npm --prefix backend run start:wo
 
 ## Verification and limitations
 
-Phase 2 verification passed 23 foundation tests and 10 PostgreSQL integration tests. Live Compose verification confirmed migration ordering, one persisted event after 24 concurrent conflicting duplicates, HTTP 503 on both ingestion paths during a database outage, and the same accepted row after container recreation.
+Phase 3 verification passed 45 unit and HTTP tests and 22 PostgreSQL integration tests. The suites cover ingestion, concurrent workers, terminal retries, polling fairness, rollback and recovery on session loss, and uncertain lock, commit, and unlock results. Live Docker verification confirmed overlapping work and recovered a slow event after killing its owner on the last retry slot. The survivor refunded the slot, observed backoff, and committed one business row.
 
 ### PostgreSQL integration tests
 
-The integration suite starts the real HTTP app against a randomly named database on a dedicated PostgreSQL instance. It applies the checked-in migrations, exercises concurrent submissions and a database outage, then drops only its own test database. The PostgreSQL user needs permission to create and manage that database.
+The integration suites run the real HTTP app and independent worker sessions against randomly named databases on a dedicated PostgreSQL instance. They apply the checked-in migrations and drop only their own test databases. The PostgreSQL user needs permission to create and manage them.
 
 ```bash
 docker run --rm -d --name surpluss-integration --tmpfs /var/lib/postgresql/data -p 127.0.0.1:55432:5432 -e POSTGRES_USER=surpluss -e POSTGRES_PASSWORD=surpluss -e POSTGRES_DB=surpluss_test postgres:17-bookworm
@@ -139,7 +157,7 @@ Wait for `pg_isready` to report that PostgreSQL accepts connections. In PowerShe
 
 ### Manual ingestion check
 
-With Compose up, run the same request twice in PowerShell, then query the persisted event. Both requests should return 202 and the query should show one pending event with zero attempts.
+With Compose up, submit the same ID twice in PowerShell. Both requests should return 202. The worker should eventually complete the event and insert one business row.
 
 ```powershell
 $id = "manual-$([guid]::NewGuid())"
@@ -147,16 +165,52 @@ $body = @{ eventId = $id; type = 'order.created'; data = @{ orderId = 'ORD-1001'
 1..2 | ForEach-Object {
   (Invoke-WebRequest -Uri http://127.0.0.1:3000/webhooks -Method Post -ContentType 'application/json' -Body $body).StatusCode
 }
-docker compose exec -T postgres psql -U surpluss -d surpluss -c "SELECT event_id, status, attempt_count, max_attempts, payload FROM webhook_events WHERE event_id = '$id';"
+docker compose exec -T postgres psql -U surpluss -d surpluss -c "SELECT event_id, status, attempt_count FROM webhook_events WHERE event_id = '$id'; SELECT order_id FROM processed_orders WHERE event_id = '$id';"
+```
+
+### Manual worker checks
+
+With the default attempt budget, send the examples below. Compare the slow attempts' start and finish times for overlapping execution on distinct workers. The temporary failure should complete on its third attempt and the permanent failure should stop at its configured budget.
+
+```powershell
+function Send-WorkerExample($eventId, $simulation) {
+  $body = @{ eventId = $eventId; type = 'order.created'; data = @{ orderId = $eventId; simulate = $simulation } } | ConvertTo-Json -Compress
+  Invoke-RestMethod http://127.0.0.1:3000/webhooks -Method Post -ContentType 'application/json' -Body $body
+}
+$run = "worker-$([guid]::NewGuid())"
+Send-WorkerExample "$run-slow-1" 'slow:5'
+Send-WorkerExample "$run-slow-2" 'slow:5'
+Send-WorkerExample "$run-retry" 'fail_then_succeed:2'
+Send-WorkerExample "$run-fail" 'always_fail'
+docker compose exec -T postgres psql -U surpluss -d surpluss -c "SELECT event_id, attempt_number, worker_id, started_at, finished_at, result FROM processing_attempts WHERE event_id LIKE '$run-%' ORDER BY event_id, attempt_number;"
+```
+
+After those events settle, submit a separate slow event and kill the container that owns it. Leave the surviving worker running and repeat the last query until the event completes. Expect an abandoned first attempt, a successful second attempt on the survivor, and one business row. Restart the killed worker after the check.
+
+```powershell
+$crash = "$run-crash"
+Send-WorkerExample $crash 'slow:15'
+$deadline = (Get-Date).AddSeconds(10)
+do {
+  $owner = docker compose exec -T postgres psql -U surpluss -d surpluss -Atc "SELECT worker_id FROM processing_attempts WHERE event_id = '$crash' AND result = 'running';"
+  if (-not $owner) { Start-Sleep -Milliseconds 100 }
+} until ($owner -or (Get-Date) -ge $deadline)
+if (-not $owner) { throw 'No running attempt observed' }
+docker kill (docker compose ps -q $owner)
+docker compose exec -T postgres psql -U surpluss -d surpluss -c "SELECT status, attempt_count, attempts_in_cycle FROM webhook_events WHERE event_id = '$crash'; SELECT attempt_number, worker_id, result FROM processing_attempts WHERE event_id = '$crash' ORDER BY attempt_number; SELECT count(*) AS business_rows FROM processed_orders WHERE event_id = '$crash';"
+# After recovery completes:
+docker compose start $owner
 ```
 
 ### Limitations
 
-Phase 2 verifies acceptance and persistence. Accepted events remain pending while workers are idle. PostgreSQL parses the original JSON to preserve numeric precision and stores it as JSONB with canonical formatting. PostgreSQL text, JSONB, and index limits can reject otherwise well-formed input, such as a null character in a string. An ID must be representable in PostgreSQL text, and a payload that cannot be stored is eligible only for duplicate acknowledgement through its valid committed ID.
+Recovery waits for PostgreSQL to detect disconnects. A hung worker with a live session can keep an event locked. During a network partition, local simulation can overlap before the former owner notices session loss. The lock and finalization checks protect database ownership and the atomic business write. An event can exceed its configured maximum in lifetime attempts because abandonment refunds the cycle slot. Repeated infrastructure failures can keep an event from reaching a terminal state.
+
+PostgreSQL parses the original JSON to preserve numeric precision and stores it as JSONB with canonical formatting. PostgreSQL text, JSONB, and index limits can reject otherwise well-formed input, such as a null character in a string.
 
 ## Next steps
 
-Implement worker ownership, retry exhaustion, and crash recovery next. Verify crash windows against real PostgreSQL before adding operational APIs and the frontend.
+Add operational reads and conditional manual retry next so an operator can inspect attempt history and safely requeue a failed event. Then expose those operations in the Next.js frontend.
 
 ## Documentation
 
