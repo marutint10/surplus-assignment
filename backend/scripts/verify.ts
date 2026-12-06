@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Pool } from 'pg';
 
-const project = 'surpluss-phase5';
+const project = process.env.COMPOSE_PROJECT_NAME ?? 'surpluss-phase5';
 const prefix = `phase5-${randomUUID()}`;
 
 function compose(...args: string[]): string {
@@ -363,7 +363,26 @@ async function run(mode: 'core' | 'burst' | 'crash') {
         compose('up', '--wait', 'postgres');
       }
     });
-    await submit(outage);
+    // The published port may still close a stale connection after PostgreSQL
+    // becomes healthy. Repeat the same event ID only for transient failures.
+    await until(
+      'API to accept the outage event after PostgreSQL restarts',
+      async () => {
+        let response: Response;
+        try {
+          response = await post(outage);
+        } catch (error: unknown) {
+          if (error instanceof TypeError && error.message === 'fetch failed')
+            return;
+          throw error;
+        }
+        const body = await response.text();
+        if (response.status === 503) return;
+        assert.equal(response.status, 202, body);
+        return true;
+      },
+      performance.now() + 20_000,
+    );
     const recovered = await waitState(outage, 'completed', 1);
     assert.equal(recovered.orderCount, 1);
     console.log(

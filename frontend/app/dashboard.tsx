@@ -204,10 +204,6 @@ export function Dashboard() {
     if (!dialogOpen && element?.open) element.close();
   }, [dialogOpen]);
 
-  function refresh() {
-    setRevision((value) => value + 1);
-  }
-
   async function handleRetry(event: EventDetail) {
     if (retryInProgress.current) return;
     retryInProgress.current = true;
@@ -225,7 +221,7 @@ export function Dashboard() {
             : 'Could not request a retry.';
       setNotice({ eventId: event.eventId, text, error: true });
     } finally {
-      refresh();
+      setRevision((value) => value + 1);
       retryInProgress.current = false;
       setRetrying(false);
     }
@@ -273,7 +269,7 @@ export function Dashboard() {
                   ))}
                 </select>
               </label>
-              <button className="button" onClick={refresh}>
+              <button type="button" className="button" onClick={() => window.location.reload()}>
                 Refresh
               </button>
             </div>

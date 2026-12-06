@@ -154,12 +154,19 @@ test('handles a real stale retry then retries a permanently failed event with a 
   await page.screenshot({ path: testInfo.outputPath('desktop-events.png') });
 });
 
-test('shows an API error and recovers on refresh', async ({ page }) => {
+test('reloads the dashboard and fetches events after an API error', async ({ page }) => {
   await page.route(/\/api\/webhooks\?/, (route) => route.abort('failed'), { times: 1 });
   await page.goto('/');
   const alert = page.getByRole('region', { name: 'Received events' }).getByRole('alert');
   await expect(alert).toContainText('Could not connect to the webhook API.');
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await Promise.all([
+    page.waitForEvent('request', {
+      predicate: (request) =>
+        request.isNavigationRequest() && request.resourceType() === 'document',
+      timeout: 5000,
+    }),
+    page.getByRole('button', { name: 'Refresh', exact: true }).click(),
+  ]);
   await expect(alert).toHaveCount(0);
   await expect(page.getByRole('table').or(page.getByText('No events received.'))).toBeVisible();
 });

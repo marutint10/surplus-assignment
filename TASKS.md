@@ -45,3 +45,14 @@
 - [x] Added the same-origin API route and verified full Compose startup and recovery from an actual API outage
 - [x] Passed frontend build, type checking, lint, formatting, 3 unit tests, and 4 Chromium tests
 - [x] Passed backend build, type checking, lint, formatting, 45 unit and HTTP tests, and 31 PostgreSQL integration tests
+
+## Phase 7 - Final Review and Submission Readiness
+
+- [x] Reviewed assessment coverage, tracked files, dependency manifests, sample configuration, and README links
+- [x] Verified plain Compose startup in a fresh local clone, with migration before the API and both workers
+- [x] Verified plain Compose startup from a tracked-files-only snapshot with the final demo changes and a fresh volume
+- [x] Passed both builds, type checking, lint, formatting, and Compose validation, plus all 83 automated tests
+- [x] Re-ran core demonstrations and a final-slot `docker kill`; verified one business row after recovery
+- [x] Acknowledged and completed all 500 events on both burst paths, with one business row per event
+- [x] Made the demo project configurable and verified bounded resubmission after an outage; documented final and earlier transport results
+- [x] Updated the dashboard Refresh button to reload the page and verified the reload against the running Compose frontend
