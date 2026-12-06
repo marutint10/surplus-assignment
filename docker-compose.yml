@@ -4,9 +4,10 @@ x-backend: &backend
   init: true
   environment: &backend-env
     DATABASE_URL: postgresql://${POSTGRES_USER:-surpluss}:${POSTGRES_PASSWORD:-surpluss}@postgres:5432/${POSTGRES_DB:-surpluss}
+    MAX_ATTEMPTS: ${MAX_ATTEMPTS:-5}
   depends_on:
-    postgres:
-      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
 
 services:
   postgres:
@@ -25,9 +26,17 @@ services:
       timeout: 3s
       retries: 10
 
-  api:
+  migrate:
     <<: *backend
     build: ./backend
+    pull_policy: build
+    command: ['node', 'dist/migrate.js']
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *backend
     ports:
       - '127.0.0.1:${API_PORT:-3000}:3000'
     healthcheck:

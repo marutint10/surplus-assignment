@@ -7,6 +7,7 @@ describe('validateEnvironment', () => {
     expect(validateEnvironment({ DATABASE_URL: databaseUrl })).toEqual({
       DATABASE_URL: databaseUrl,
       PORT: 3000,
+      MAX_ATTEMPTS: 5,
     });
   });
 
@@ -17,7 +18,12 @@ describe('validateEnvironment', () => {
         PORT: '8080',
         WORKER_ID: ' worker-1 ',
       }),
-    ).toEqual({ DATABASE_URL: databaseUrl, PORT: 8080, WORKER_ID: 'worker-1' });
+    ).toEqual({
+      DATABASE_URL: databaseUrl,
+      PORT: 8080,
+      MAX_ATTEMPTS: 5,
+      WORKER_ID: 'worker-1',
+    });
   });
 
   it.each([undefined, 'not-a-url', 'https://example.com', 'postgresql:///db'])(
@@ -40,4 +46,20 @@ describe('validateEnvironment', () => {
       validateEnvironment({ DATABASE_URL: databaseUrl, WORKER_ID: ' ' }),
     ).toThrow('WORKER_ID');
   });
+
+  it.each(['1', '7', '2147483647'])('accepts MAX_ATTEMPTS=%s', (value) => {
+    expect(
+      validateEnvironment({ DATABASE_URL: databaseUrl, MAX_ATTEMPTS: value })
+        .MAX_ATTEMPTS,
+    ).toBe(Number(value));
+  });
+
+  it.each(['0', '-1', '2.5', '2e1', '2147483648', ''])(
+    'rejects MAX_ATTEMPTS=%s',
+    (value) => {
+      expect(() =>
+        validateEnvironment({ DATABASE_URL: databaseUrl, MAX_ATTEMPTS: value }),
+      ).toThrow('MAX_ATTEMPTS');
+    },
+  );
 });

@@ -9,10 +9,14 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js",
     "start:worker": "node dist/worker.js",
+    "db:generate": "drizzle-kit generate",
+    "db:check": "drizzle-kit check",
+    "db:migrate": "node --env-file-if-exists=.env dist/migrate.js",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "jest --runInBand"
+    "test": "jest --runInBand",
+    "test:integration": "jest --runInBand --config jest.integration.config.cjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.12",

@@ -1,6 +1,7 @@
 export interface Environment {
   DATABASE_URL: string;
   PORT: number;
+  MAX_ATTEMPTS: number;
   WORKER_ID?: string;
 }
 
@@ -28,6 +29,20 @@ export function validateEnvironment(
     throw new Error('PORT must be an integer between 1 and 65535');
   }
 
+  const rawMaxAttempts = input.MAX_ATTEMPTS ?? '5';
+  const maxAttempts =
+    typeof rawMaxAttempts === 'string' && /^\d+$/.test(rawMaxAttempts)
+      ? Number(rawMaxAttempts)
+      : NaN;
+
+  if (
+    !Number.isInteger(maxAttempts) ||
+    maxAttempts < 1 ||
+    maxAttempts > 2_147_483_647
+  ) {
+    throw new Error('MAX_ATTEMPTS must be a positive PostgreSQL integer');
+  }
+
   const workerId = input.WORKER_ID;
 
   if (
@@ -37,5 +52,10 @@ export function validateEnvironment(
     throw new Error('WORKER_ID must be a non-empty string');
   }
 
-  return { DATABASE_URL: databaseUrl, PORT: port, WORKER_ID: workerId?.trim() };
+  return {
+    DATABASE_URL: databaseUrl,
+    PORT: port,
+    MAX_ATTEMPTS: maxAttempts,
+    WORKER_ID: workerId?.trim(),
+  };
 }
